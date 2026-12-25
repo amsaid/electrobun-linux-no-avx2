@@ -3,42 +3,81 @@ name: Build Electrobun (Baseline Linux CPU)
 on:
   workflow_dispatch: # Allows you to trigger the build manually via GitHub UI
   schedule:
-    - cron: '0 0 * * 0' # Auto-runs every Sunday at midnight
+    - cron: '0 0 * * 0' # Auto-runs every Sunday at midnight UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-electrobun-linux-baseline
+  cancel-in-progress: false
+
+# CI exercises Bun; Cottontail remains available in shipped artifacts.
+env:
+  ELECTROBUN_CI_EXCLUDE_COTTONTAIL: '1'
+  HUTCH_NO_UPDATE_CHECK: '1'
+  HUTCH_RUNTIME: bun
 
 jobs:
   build-linux-baseline:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout Electrobun repository
         uses: actions/checkout@v7
         with:
-          repository: 'blackboardsh/electrobun'
+          repository: blackboardsh/electrobun
+          ref: main
           submodules: recursive
-          ref: main # Change this to a specific tag if you want a stable release
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.1'
 
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            libpipewire-0.3-dev \
+            librsvg2-dev
 
-      - name: Setup Node.js & Hutch
-        uses: actions/setup-node@v7
+      - name: Install Hutch (canary)
+        uses: ./.github/actions/install-hutch
         with:
-          node-version: '24'
-      - run: curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh && export PATH='/home/runner/.hutch/bin':"$PATH"
+          channel: canary
 
-      - name: Patch build.ts for Baseline CPU
+      - name: Install package dependencies
         working-directory: ./package
-        run: |
-          sed -i 's/bun-linux-x64/bun-linux-x64-baseline/g' build.ts
+        run: hutch run install
 
-      - name: Build Electrobun
+      # Upstream Electrobun builds Linux x64 native targets for the generic
+      # x86_64-linux-gnu CPU (baseline, no AVX2) and no longer bundles Bun in
+      # the devkit. Bun is staged per application by Hutch.
+      - name: Build Electrobun (baseline Linux x64)
         working-directory: ./package
+        env:
+          ELECTROBUN_BUILD_ARCH: x64
         run: hutch build:dev
 
+      - name: Verify build output
+        working-directory: ./package
+        run: |
+          test -d dist-linux-x64
+          test -f dist-linux-x64/launcher
+          test -f dist-linux-x64/native-devkit.json
+
       - name: Upload Finished Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: electrobun-linux-baseline
           path: package/dist-linux-x64/
           retention-days: 14
+          if-no-files-found: error
